@@ -19,7 +19,7 @@ packages/migration/
 
 ## Versions
 
-These files match **D6E v2.4.0**. `compose.yml` uses the `latest` images, which point to the newest D6E release (`ghcr.io/d6e-ai/d6e-api`, `d6e-mcp`, `d6e-frontend`). To stay on one version, replace `latest` with a release tag such as `v2.4.0`.
+These files match **D6E v2.4.1**. `compose.yml` uses the `latest` images, which point to the newest D6E release (`ghcr.io/d6e-ai/d6e-api`, `d6e-mcp`, `d6e-frontend`). To stay on one version, replace `latest` with a release tag such as `v2.4.1`.
 
 ## Quick Start
 
@@ -75,6 +75,8 @@ Replace `example.d6e.ai` with your real hostname (DNS must point to this server)
 1. Pull this repository (`git pull`) and compare `.env.example` with your `.env` for new settings.
 2. Apply the new files in `packages/migration/migrations/` in numeric order (only the ones you have not applied yet), for example `psql "$DATABASE_URL" -f packages/migration/migrations/078_add_voice_outbound_workflows.sql`.
 3. Pull and restart the images: `docker compose pull && docker compose up -d`.
+
+From v2.4.0 to v2.4.1 there is no database change: pull and restart the images (step 3); `.env` does not need a change. v2.4.1 pulls a missing Docker STF image before it takes a container slot, so a slow registry no longer blocks the other Docker STFs. The pull stops after `STF_DOCKER_PULL_TIMEOUT_SECS` (default 600), and waiting for a slot after `STF_DOCKER_SLOT_WAIT_TIMEOUT_SECS` (default: `STF_DOCKER_TIMEOUT_SECS`). Only `d6e-api` is a new image.
 
 From v2.3.1 to v2.4.0, apply `086_workspace_default_reasoning_effort_and_sonnet_5_5.sql` (step 2), then pull and restart the images (step 3); `.env` does not change. v2.4.0 adds a reasoning effort to each workspace's default model, chosen with the model on the first page of the workspace's settings in the D6E console, and the chat follows the workspace's default. New workspaces start on Claude Sonnet 5.5 (`D6E_AI_SMART_MODEL` defaults to `anthropic/claude-sonnet-5-5`); existing workspaces keep the model they use, because the migration writes the previous default (`openai/gpt-6-luna`, standard, `auto`) into every workspace that has not saved one. It only adds columns and rows, so the v2.3.1 images keep working with it. Text files are now embedded as text. `d6e-api` and `d6e-frontend` are new images.
 
