@@ -19,7 +19,7 @@ packages/migration/
 
 ## Versions
 
-These files match **D6E v2.4.2**. `compose.yml` uses the `latest` images, which point to the newest D6E release (`ghcr.io/d6e-ai/d6e-api`, `d6e-mcp`, `d6e-frontend`). To stay on one version, replace `latest` with a release tag such as `v2.4.2`.
+These files match **D6E v2.4.3**. `compose.yml` uses the `latest` images, which point to the newest D6E release (`ghcr.io/d6e-ai/d6e-api`, `d6e-mcp`, `d6e-frontend`). To stay on one version, replace `latest` with a release tag such as `v2.4.2`.
 
 ## Quick Start
 
@@ -75,6 +75,8 @@ Replace `example.d6e.ai` with your real hostname (DNS must point to this server)
 1. Pull this repository (`git pull`) and compare `.env.example` with your `.env` for new settings.
 2. Apply the new files in `packages/migration/migrations/` in numeric order (only the ones you have not applied yet), for example `psql "$DATABASE_URL" -f packages/migration/migrations/078_add_voice_outbound_workflows.sql`.
 3. Pull and restart the images: `docker compose pull && docker compose up -d`.
+
+From v2.4.2 to v2.4.3 there is no database change: pull and restart the images (step 3); `.env` does not need a change. v2.4.3 hands over the file of an STF whose result begins with a hint, marks attached PDFs of which only some pages are shown, and names the file and page of each attached image to the model; only `d6e-frontend` is a new image.
 
 From v2.4.1 to v2.4.2 there is no database change: pull and restart the images (step 3); `.env` does not need a change. v2.4.2 keeps AI calls with many attached images or scanned pages under the D6E AI Gateway's request size limit (20 MB): images are made smaller, then left out, and the answer says so. `D6E_AI_MAX_REQUEST_BYTES` changes the limit. Only `d6e-frontend` is a new image.
 
