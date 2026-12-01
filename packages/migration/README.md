@@ -1,6 +1,6 @@
 # Database schema and seed scripts
 
-The SQL schema and seed data of D6E, copied from the D6E release named in the top-level [README](../../README.md) (currently v2.4.3, which has no new migration; migration 086 of v2.4.0 adds the reasoning-effort columns of the workspace default models and writes the previous default into the existing workspaces that saved none; migrations 082–085 of v2.3.0 add columns and tables, and migration 081 of v2.2.0 changes only data).
+The SQL schema and seed data of D6E, copied from the D6E release named in the top-level [README](../../README.md) (currently v2.4.4, which has no new migration; migration 086 of v2.4.0 adds the reasoning-effort columns of the workspace default models and writes the previous default into the existing workspaces that saved none; migrations 082–085 of v2.3.0 add columns and tables, and migration 081 of v2.2.0 changes only data).
 
 ## Layout
 
