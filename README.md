@@ -11,7 +11,7 @@ opensign/                             # Optional same-VPS OpenSign Compose overl
 docs/opensign-compose.md              # OpenSign operations guide
 packages/migration/
   seed.sql                            # Database schema for a fresh database
-  migrations/                         # Incremental migrations (001–094) for an existing database
+  migrations/                         # Incremental migrations (001–095) for an existing database
   scripts/
     seed_fonts.mjs                    # Seed font data for PDF generation
     seed_libraries.mjs                # Seed JS libraries for STF execution
@@ -19,7 +19,7 @@ packages/migration/
 
 ## Versions
 
-These files match **D6E v2.5.0**. `compose.yml` uses the `latest` images, which point to the newest D6E release (`ghcr.io/d6e-ai/d6e-api`, `d6e-mcp`, `d6e-frontend`). To stay on one version, replace `latest` with a release tag such as `v2.4.2`.
+These files match **D6E v2.6.0**. `compose.yml` uses the `latest` images, which point to the newest D6E release (`ghcr.io/d6e-ai/d6e-api`, `d6e-mcp`, `d6e-frontend`). To stay on one version, replace `latest` with a release tag such as `v2.4.2`.
 
 ## Quick Start
 
@@ -75,6 +75,8 @@ Replace `example.d6e.ai` with your real hostname (DNS must point to this server)
 1. Pull this repository (`git pull`) and compare `.env.example` with your `.env` for new settings.
 2. Apply the new files in `packages/migration/migrations/` in numeric order (only the ones you have not applied yet), for example `psql "$DATABASE_URL" -f packages/migration/migrations/078_add_voice_outbound_workflows.sql`.
 3. Pull and restart the images: `docker compose pull && docker compose up -d`.
+
+From v2.5.0 to v2.6.0, back up the database and apply `095_ephemeral_execution_slots.sql` (step 2) before the new images start: for example `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f packages/migration/migrations/095_ephemeral_execution_slots.sql`. It adds a slot column, a check and an index to the one-shot executions and replaces the one-per-profile index; the v2.5.0 images keep working with it and still run one execution at a time. Then pull and restart the images (step 3) when no call, intent job or STF run is in progress; `.env` does not need a change. v2.6.0 closes a one-shot execution whose task the provider has forgotten (ECS reports `MISSING` about an hour after a task stops), so it no longer blocks the next execution of its workspace, and a runtime profile in `D6E_EPHEMERAL_EXECUTION_PROFILES_JSON` can run several executions of one workspace at once with the optional `maxConcurrentExecutions` (1 to 64, default 1); with ECS Fargate, keep the limit within the account's Fargate vCPU quota. Only `d6e-frontend` is a new image. To go back, start the v2.5.0 images again; the migration can stay.
 
 From v2.4.5 to v2.5.0, back up the database and apply `088_ephemeral_execution_runtime.sql` to `094_add_storage_file_uploads.sql` in numeric order, in one transaction if you can (step 2), before the new images start: for example `cat packages/migration/migrations/{088,089,090,091,092,093,094}_*.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f -`. They only add tables, columns and indexes, so the v2.4.5 images keep working with them. Then pull and restart the images (step 3) when no call, intent job or STF run is in progress; `.env` does not need a change. Do not add an empty `D6E_PROCESS_ROLE=` line: the API does not start with it. v2.5.0 rebuilds the API on the handlers it shares with the D6E console: semantic search over table rows follows the table's SELECT policies, deleted workflows and workspaces are refused, row and file embeddings and Drive syncs are queued in the database, and the SaaS proxy keeps paging links. `d6e-api`, `d6e-frontend` and `d6e-mcp` are new images. To go back, start the v2.4.5 images again; the migrations can stay.
 
