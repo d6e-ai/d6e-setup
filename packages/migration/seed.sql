@@ -2719,3 +2719,189 @@ CREATE TABLE IF NOT EXISTS frontend.instance_ai_entry_key (
     obtained_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Mirror of packages/migration/migrations/089_add_row_embedding_queue.sql.
+-- Durable handoff from SQL writes to the native row embedding runner.
+ALTER TABLE embedding_config
+    ADD COLUMN IF NOT EXISTS row_embedding_queued_id UUID,
+    ADD COLUMN IF NOT EXISTS row_embedding_queued_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS row_embedding_regenerate BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS row_embedding_claim_id UUID;
+
+CREATE INDEX IF NOT EXISTS idx_embedding_config_row_embedding_queue
+    ON embedding_config (row_embedding_queued_at, id)
+    WHERE row_embedding_queued_id IS NOT NULL;
+
+-- Mirror of packages/migration/migrations/090_add_file_embedding_upload_queue.sql.
+-- Durable handoff from workspace file upload to the native embedding runner.
+ALTER TABLE storage_file
+    ADD COLUMN IF NOT EXISTS auto_embed_requested_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS auto_embed_claim_id UUID,
+    ADD COLUMN IF NOT EXISTS auto_embed_claim_until TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_storage_file_auto_embedding
+    ON storage_file (auto_embed_requested_at, id)
+    WHERE auto_embed_requested_at IS NOT NULL AND deleted_at IS NULL;
+
+-- Shared usage reporting and credit pull coordination (migration 091).
+-- Full and Next share the paid reporting budget and one in-flight breakdown per period.
+CREATE TABLE IF NOT EXISTS frontend.workspace_usage_breakdown (
+    id UUID PRIMARY KEY,
+    workspace_id UUID NOT NULL REFERENCES public.workspace(id) ON DELETE CASCADE,
+    from_day DATE NOT NULL,
+    to_day DATE NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ,
+    detail JSONB,
+    error_code TEXT,
+    CHECK (from_day <= to_day),
+    CHECK (
+        (finished_at IS NULL AND detail IS NULL AND error_code IS NULL)
+        OR (finished_at IS NOT NULL AND ((detail IS NULL) <> (error_code IS NULL)))
+    )
+);
+CREATE INDEX IF NOT EXISTS workspace_usage_breakdown_budget_idx
+    ON frontend.workspace_usage_breakdown (workspace_id, started_at);
+CREATE INDEX IF NOT EXISTS workspace_usage_breakdown_cleanup_idx
+    ON frontend.workspace_usage_breakdown (started_at);
+
+-- A successful background credit pull cools down this workspace across Full and Next.
+CREATE TABLE IF NOT EXISTS frontend.workspace_usage_pull (
+    workspace_id UUID PRIMARY KEY REFERENCES public.workspace(id) ON DELETE CASCADE,
+    last_success_at TIMESTAMPTZ,
+    claim_id UUID,
+    claim_until TIMESTAMPTZ,
+    CHECK ((claim_id IS NULL) = (claim_until IS NULL))
+);
+
+-- Shared billing request budgets (migration 092).
+CREATE TABLE IF NOT EXISTS frontend.workspace_billing_budget (
+    workspace_id UUID NOT NULL REFERENCES public.workspace(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('read', 'stripe', 'support')),
+    attempted_at TIMESTAMPTZ[] NOT NULL CHECK (cardinality(attempted_at) <= 20),
+    PRIMARY KEY (workspace_id, kind)
+);
+
+-- Durable manual Drive sync and first sync of new roots (migration 093).
+ALTER TABLE frontend.drive_sync_config
+    ADD COLUMN IF NOT EXISTS sync_request_generation bigint NOT NULL DEFAULT 0
+        CHECK (sync_request_generation >= 0),
+    ADD COLUMN IF NOT EXISTS sync_completed_generation bigint NOT NULL DEFAULT 0
+        CHECK (sync_completed_generation BETWEEN 0 AND sync_request_generation);
+
+-- Mirror of packages/migration/migrations/094_add_storage_file_uploads.sql.
+-- Resume Next uploads through a private PostgreSQL large object. The completed
+-- file is still written to the shared storage_file table as BYTEA.
+CREATE TABLE IF NOT EXISTS frontend.storage_file_upload (
+    id UUID PRIMARY KEY,
+    workspace_id UUID NOT NULL REFERENCES public.workspace(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE,
+    api_key_id UUID,
+    filename VARCHAR(255) NOT NULL,
+    content_type VARCHAR(255) NOT NULL,
+    metadata JSONB,
+    size BIGINT NOT NULL CHECK (size BETWEEN 0 AND 1065353216),
+    received_bytes BIGINT NOT NULL DEFAULT 0 CHECK (received_bytes BETWEEN 0 AND size),
+    large_object_oid OID UNIQUE,
+    file_id UUID,
+    file_created_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ NOT NULL,
+    CHECK (
+        (large_object_oid IS NOT NULL AND file_id IS NULL AND file_created_at IS NULL)
+        OR
+        (large_object_oid IS NULL AND file_id IS NOT NULL AND file_created_at IS NOT NULL
+            AND received_bytes = size)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS storage_file_upload_expiry
+    ON frontend.storage_file_upload (expires_at, id);
+CREATE INDEX IF NOT EXISTS storage_file_upload_workspace
+    ON frontend.storage_file_upload (workspace_id);
+CREATE INDEX IF NOT EXISTS storage_file_upload_user
+    ON frontend.storage_file_upload (user_id);
+
+-- Aborts, expiry and foreign-key cascades all release the large object in the
+-- same transaction as the session deletion. Complete clears the OID itself.
+CREATE OR REPLACE FUNCTION frontend.unlink_storage_file_upload_object() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF OLD.large_object_oid IS NOT NULL AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_largeobject_metadata WHERE oid = OLD.large_object_oid
+    ) THEN
+        PERFORM pg_catalog.lo_unlink(OLD.large_object_oid);
+    END IF;
+    RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS storage_file_upload_unlink_object ON frontend.storage_file_upload;
+CREATE TRIGGER storage_file_upload_unlink_object
+    AFTER DELETE ON frontend.storage_file_upload
+    FOR EACH ROW EXECUTE FUNCTION frontend.unlink_storage_file_upload_object();
+
+-- Worker-native one-shot runs retain their owner and the exact admitted task definition.
+-- Keep these separate from the Full frontend's synchronous execution records.
+CREATE TABLE IF NOT EXISTS frontend.ephemeral_execution_runtime (
+    id UUID PRIMARY KEY,
+    workspace_id UUID NOT NULL REFERENCES public.workspace(id) ON DELETE RESTRICT,
+    user_id UUID NOT NULL,
+    api_key_id UUID NOT NULL,
+    runtime_profile TEXT NOT NULL,
+    profile_snapshot JSONB NOT NULL,
+    idempotency_key_digest TEXT NOT NULL CHECK (idempotency_key_digest ~ '^[a-f0-9]{64}$'),
+    request_fingerprint TEXT NOT NULL CHECK (request_fingerprint ~ '^[a-f0-9]{64}$'),
+    sealed_request TEXT NOT NULL,
+    provider_execution_id TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'provisioning' CHECK (
+        status IN ('provisioning', 'running', 'succeeded', 'failed', 'cancelled')
+    ),
+    exit_code INTEGER,
+    failure_code TEXT CHECK (failure_code IS NULL OR failure_code IN (
+        'launch_rejected', 'launch_unresolved', 'deadline_exceeded', 'runtime_failed'
+    )),
+    cancel_requested_at TIMESTAMPTZ,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    lease_id UUID,
+    lease_until TIMESTAMPTZ,
+    next_action_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    deadline_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (workspace_id, user_id, api_key_id, idempotency_key_digest),
+    CHECK ((lease_id IS NULL) = (lease_until IS NULL)),
+    CHECK ((finished_at IS NULL) = (status IN ('provisioning', 'running'))),
+    CHECK (failure_code IS NULL OR status = 'failed')
+);
+
+CREATE INDEX IF NOT EXISTS ephemeral_execution_runtime_due
+    ON frontend.ephemeral_execution_runtime (workspace_id, next_action_at, id)
+    WHERE finished_at IS NULL;
+
+-- Terminal E-04 receipts keep the original API key, job ID, and replay proof.
+CREATE TABLE IF NOT EXISTS frontend.ephemeral_execution_archive (
+    id UUID PRIMARY KEY,
+    workspace_id UUID NOT NULL REFERENCES public.workspace(id) ON DELETE RESTRICT,
+    user_id UUID NOT NULL,
+    api_key_id UUID NOT NULL,
+    runtime_profile TEXT NOT NULL,
+    execution_definition TEXT NOT NULL,
+    provider_kind TEXT NOT NULL CHECK (provider_kind IN ('fargate', 'vps')),
+    max_execution_seconds INTEGER NOT NULL CHECK (max_execution_seconds BETWEEN 30 AND 3600),
+    idempotency_key_digest TEXT NOT NULL CHECK (idempotency_key_digest ~ '^[a-f0-9]{64}$'),
+    request_fingerprint TEXT NOT NULL CHECK (request_fingerprint ~ '^[a-f0-9]{64}$'),
+    status TEXT NOT NULL CHECK (status IN ('succeeded', 'failed', 'cancelled')),
+    exit_code INTEGER,
+    failure_code TEXT CHECK (failure_code IS NULL OR failure_code IN (
+        'launch_rejected', 'launch_unresolved', 'deadline_exceeded', 'runtime_failed'
+    )),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (workspace_id, user_id, api_key_id, idempotency_key_digest),
+    CHECK (failure_code IS NULL OR status = 'failed')
+);
