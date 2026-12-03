@@ -890,7 +890,7 @@ CREATE INDEX IF NOT EXISTS idx_drive_sync_node_cache_accessed
     ON frontend.drive_sync_node(cache_accessed_at)
     WHERE storage_file_id IS NOT NULL;
 
--- Registered one-shot execution metadata (migration 043).
+-- Registered one-shot execution metadata (migrations 043 and 095).
 CREATE TABLE IF NOT EXISTS frontend.ephemeral_execution (
     id UUID PRIMARY KEY DEFAULT uuidv7(),
     workspace_id UUID NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
@@ -914,6 +914,8 @@ CREATE TABLE IF NOT EXISTS frontend.ephemeral_execution (
     finished_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    slot SMALLINT NOT NULL DEFAULT 0
+        CONSTRAINT ephemeral_execution_slot_check CHECK (slot >= 0),
     CONSTRAINT ephemeral_execution_workspace_idempotency_unique
         UNIQUE (workspace_id, idempotency_key_digest)
 );
@@ -921,8 +923,10 @@ CREATE TABLE IF NOT EXISTS frontend.ephemeral_execution (
 CREATE INDEX IF NOT EXISTS idx_ephemeral_execution_workspace_created
     ON frontend.ephemeral_execution(workspace_id, created_at DESC);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ephemeral_execution_workspace_profile_active_unique
-    ON frontend.ephemeral_execution(workspace_id, runtime_profile)
+-- One in-flight execution per slot; a profile allows slots 0 to
+-- maxConcurrentExecutions - 1.
+CREATE UNIQUE INDEX IF NOT EXISTS ephemeral_execution_workspace_profile_slot_active_unique
+    ON frontend.ephemeral_execution(workspace_id, runtime_profile, slot)
     WHERE status IN ('provisioning', 'running');
 
 -- Async execute-by-intent jobs (migration 037).
