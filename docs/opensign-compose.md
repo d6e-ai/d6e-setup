@@ -87,6 +87,22 @@ docker compose --env-file .env --env-file opensign/.env \
   -f compose.yml -f compose.override.yml -f opensign/compose.yml up -d
 ```
 
+MongoDB writes a log entry for every connection and authentication, including
+each health check. The overlay checks its health every 30 seconds (every 5
+seconds while it starts) and keeps at most three 50 MB log files for the
+`opensign-mongo` container. Docker applies log settings when it creates a
+container, so after changing them recreate only that service:
+
+```bash
+docker compose --env-file .env --env-file opensign/.env \
+  -f compose.yml -f compose.override.yml -f opensign/compose.yml \
+  up -d --no-deps opensign-mongo
+```
+
+OpenSign cannot reach its database while MongoDB restarts. The data stays in
+`opensign_mongo_data`, and Docker removes the previous container's log file with
+that container.
+
 Check both public endpoints and the container health after startup. Test account
 creation, password reset, invitation email, upload, signing, and signed-document
 download before offering the service to a customer.

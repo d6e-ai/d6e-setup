@@ -18,10 +18,17 @@ services:
           --password "$$MONGO_INITDB_ROOT_PASSWORD"
           --authenticationDatabase admin
           --eval "quit(db.adminCommand('ping').ok ? 0 : 1)"
-      interval: 10s
+      interval: 30s
       timeout: 5s
       retries: 10
       start_period: 20s
+      start_interval: 5s
+    # MongoDB logs every connection and authentication, health checks included.
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "3"
 
   opensign-server:
     image: ${OPENSIGN_SERVER_IMAGE:?OPENSIGN_SERVER_IMAGE is required}
